@@ -1,0 +1,30 @@
+# Entornos virtuales
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Credenciales y variables de entorno
+.env
+.env.*
+!.env.example
+
+# Archivos de VS Code locales
+.vscode/
+
+# Datos y archivos pesados
+datalake/*
+!datalake/.gitkeep
+
+# Modelos entrenados
+*.pt
+*.pth
+*.onnx
+
+# Logs y archivos temporales
+*.log
+*.tmp
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
