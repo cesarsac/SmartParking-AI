@@ -1,0 +1,24 @@
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: smartparking-sqlserver
+
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+      MSSQL_MEMORY_LIMIT_MB: "2048"
+
+    ports:
+      - "127.0.0.1:1433:1433"
+
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+
+    mem_limit: 3g
+
+    restart: unless-stopped
+
+volumes:
+  sqlserver_data:
