@@ -3,6 +3,7 @@
 venv/
 __pycache__/
 *.py[cod]
+*.pyc
 
 # Credenciales y variables de entorno
 .env
