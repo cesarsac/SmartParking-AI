@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from datetime import datetime
+from backend.api.api_consultar_puestos import router as router_puestos
 
 api = FastAPI(
     title="SmartParking AI API",
@@ -7,6 +8,7 @@ api = FastAPI(
     version="1.0.0"
 )
 
+api.include_router(router_puestos)
 
 @api.get("/")
 def informacion_sistema():
