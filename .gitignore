@@ -16,6 +16,9 @@ __pycache__/
 # Datos y archivos pesados
 datalake/*
 !datalake/.gitkeep
+datalake/dataset/
+ml_pipeline/modelos/*.pt
+backend/.venv/
 
 # Modelos entrenados
 *.pt

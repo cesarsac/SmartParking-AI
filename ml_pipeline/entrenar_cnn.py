@@ -74,86 +74,43 @@ def cargar_registros():
 
     return registros
 
-
-
 def separar_por_puesto(registros):
     """
-    Divide los datos por puestos completos.
+    Divide el dataset por puestos completos.
 
-    - 16 puestos para entrenamiento.
-    - 4 puestos para validación.
-    - Evita compartir puestos entre conjuntos.
-    - Comprueba que ambos conjuntos tengan las dos clases.
+    Los puestos de validación no aparecen en entrenamiento,
+    evitando compartir imágenes del mismo puesto.
     """
 
-    puestos_validacion = {
-        "P006",
-        "P015",
-        "P017",
-        "P018"
-    }
-
-    puestos_disponibles = {
-        r["Puesto"] for r in registros
-    }
-
-    faltantes = puestos_validacion - puestos_disponibles
-
-    if faltantes:
-        raise RuntimeError(
-            f"No existen los puestos de validación: {faltantes}"
-        )
+    puestos_validacion = {"P005", "P015", "P017", "P018"}
 
     entrenamiento = [
-        r for r in registros
-        if r["Puesto"] not in puestos_validacion
+        registro for registro in registros
+        if registro["Puesto"] not in puestos_validacion
     ]
 
     validacion = [
-        r for r in registros
-        if r["Puesto"] in puestos_validacion
+        registro for registro in registros
+        if registro["Puesto"] in puestos_validacion
     ]
 
-    clases_ent = {
-        int(r["Etiqueta"]) for r in entrenamiento
-    }
+    clases_ent = {int(r["Etiqueta"]) for r in entrenamiento}
+    clases_val = {int(r["Etiqueta"]) for r in validacion}
 
-    clases_val = {
-        int(r["Etiqueta"]) for r in validacion
-    }
-
-    if clases_ent != {0, 1}:
+    if not entrenamiento or not validacion:
         raise RuntimeError(
-            "El entrenamiento no contiene ambas clases."
+            "Los conjuntos de entrenamiento y validación "
+            "no pueden estar vacíos."
         )
 
-    if clases_val != {0, 1}:
+    if clases_ent != {0, 1} or clases_val != {0, 1}:
         raise RuntimeError(
-            "La validación no contiene ambas clases."
-        )
-
-    print("\nDISTRIBUCIÓN DEL DATASET")
-    print("------------------------")
-
-    for nombre, conjunto in [
-        ("Entrenamiento", entrenamiento),
-        ("Validación", validacion)
-    ]:
-        libres = sum(
-            r["Etiqueta"] == "0" for r in conjunto
-        )
-
-        ocupados = sum(
-            r["Etiqueta"] == "1" for r in conjunto
-        )
-
-        print(
-            f"{nombre}: {len(conjunto)} imágenes "
-            f"| Libres: {libres} "
-            f"| Ocupados: {ocupados}"
+            "Ambos conjuntos deben contener imágenes "
+            "LIBRES y OCUPADAS."
         )
 
     return sorted(puestos_validacion), entrenamiento, validacion
+
 
 
 def evaluar(modelo, cargador, criterio, dispositivo):
