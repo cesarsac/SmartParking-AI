@@ -1,0 +1,618 @@
+
+"""
+SMARTPARKING AI
+Módulo: Procesamiento de video con CNN
+
+Responsabilidades:
+1. Cargar el modelo CNN entrenado.
+2. Leer el video y los puestos configurados.
+3. Clasificar los 20 puestos mediante inferencia por lotes.
+4. Aplicar estabilidad temporal a los cambios de estado.
+5. Dibujar los resultados sobre cada fotograma.
+6. Convertir automáticamente el video a H.264 con FFmpeg.
+7. Devolver un resumen para la interfaz Streamlit.
+
+No modifica el modelo entrenado ni las etiquetas.
+"""
+
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+import cv2
+import numpy as np
+
+from ml_pipeline.generar_dataset import cargar_puestos
+from ml_pipeline.inferir_puestos import (
+    cargar_modelo,
+    clasificar_puestos_lote,
+)
+
+
+# ============================================================
+# CONFIGURACIÓN GENERAL
+# ============================================================
+
+RAIZ = Path(__file__).resolve().parents[1]
+
+RUTA_VIDEO = (
+    RAIZ / "datalake" / "videos" / "demo.mp4"
+)
+
+RUTA_RESULTADOS = (
+    RAIZ / "datalake" / "resultados"
+)
+
+# Archivo intermedio generado por OpenCV.
+RUTA_VIDEO_TEMPORAL = (
+    RUTA_RESULTADOS / "video_cnn_temporal.mp4"
+)
+
+# Archivo final compatible con navegadores.
+RUTA_SALIDA = (
+    RUTA_RESULTADOS / "video_cnn_web.mp4"
+)
+
+# Frecuencia de ejecución de la CNN.
+INTERVALO_SEGUNDOS = 1
+
+# Cantidad de análisis consecutivos necesarios
+# para confirmar un cambio de estado.
+ESTABILIDAD_ANALISIS = 2
+
+
+# ============================================================
+# FUNCIÓN 1: ESTABILIDAD TEMPORAL
+# ============================================================
+
+def actualizar_estabilidad(resultados, estados, pendientes):
+    """
+    Actualiza los estados confirmados de los puestos.
+
+    El primer análisis inicializa cada puesto.
+
+    Los cambios posteriores se confirman únicamente
+    cuando aparecen en ESTABILIDAD_ANALISIS
+    análisis consecutivos.
+    """
+
+    for resultado in resultados:
+
+        codigo = resultado["Puesto"]
+        nuevo_estado = resultado["Estado"]
+
+        # Primera observación del puesto.
+        if codigo not in estados:
+
+            estados[codigo] = resultado
+
+            pendientes[codigo] = {
+                "Estado": None,
+                "Cantidad": 0
+            }
+
+            continue
+
+        # El estado detectado coincide con el confirmado.
+        if estados[codigo]["Estado"] == nuevo_estado:
+
+            estados[codigo] = resultado
+
+            pendientes[codigo] = {
+                "Estado": None,
+                "Cantidad": 0
+            }
+
+            continue
+
+        # Existe un posible cambio de estado.
+        pendiente = pendientes[codigo]
+
+        if pendiente["Estado"] == nuevo_estado:
+            pendiente["Cantidad"] += 1
+
+        else:
+            pendiente["Estado"] = nuevo_estado
+            pendiente["Cantidad"] = 1
+
+        # Confirmar el cambio si alcanza la estabilidad.
+        if pendiente["Cantidad"] >= ESTABILIDAD_ANALISIS:
+
+            estados[codigo] = resultado
+
+            pendientes[codigo] = {
+                "Estado": None,
+                "Cantidad": 0
+            }
+
+
+# ============================================================
+# FUNCIÓN 2: CONTAR ESTADOS
+# ============================================================
+
+def contar_estados(estados):
+    """
+    Calcula la cantidad de puestos libres y ocupados
+    a partir de los estados confirmados.
+    """
+
+    libres = sum(
+        resultado["Estado"] == "LIBRE"
+        for resultado in estados.values()
+    )
+
+    ocupados = sum(
+        resultado["Estado"] == "OCUPADO"
+        for resultado in estados.values()
+    )
+
+    return libres, ocupados
+
+
+# ============================================================
+# FUNCIÓN 3: DIBUJAR RESULTADOS
+# ============================================================
+
+def dibujar_resultados(
+    fotograma,
+    configuracion,
+    estados,
+    tiempo
+):
+    """
+    Dibuja los polígonos de los puestos y sus estados.
+
+    Verde: LIBRE.
+    Rojo: OCUPADO.
+
+    También muestra un resumen de ocupación
+    en la parte superior del video.
+    """
+
+    for puesto in configuracion["Puestos"]:
+
+        codigo = puesto["Codigo"]
+
+        if codigo not in estados:
+            continue
+
+        resultado = estados[codigo]
+        estado = resultado["Estado"]
+
+        puntos = np.array(
+            puesto["Coordenadas"],
+            dtype=np.int32
+        )
+
+        color = (
+            (0, 180, 0)
+            if estado == "LIBRE"
+            else (0, 0, 255)
+        )
+
+        # Dibujar el contorno del puesto.
+        cv2.polylines(
+            fotograma,
+            [puntos],
+            True,
+            color,
+            5
+        )
+
+        x = int(puntos[:, 0].min())
+        y = int(puntos[:, 1].min())
+
+        # Dibujar código y estado.
+        cv2.putText(
+            fotograma,
+            f"{codigo} {estado}",
+            (x, max(30, y - 12)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            color,
+            2,
+            cv2.LINE_AA
+        )
+
+    libres, ocupados = contar_estados(estados)
+
+    # Fondo del indicador superior.
+    cv2.rectangle(
+        fotograma,
+        (20, 20),
+        (760, 115),
+        (25, 25, 25),
+        -1
+    )
+
+    # Indicadores de ocupación.
+    cv2.putText(
+        fotograma,
+        (
+            f"SMARTPARKING AI | "
+            f"LIBRES: {libres} | "
+            f"OCUPADOS: {ocupados}"
+        ),
+        (40, 75),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.0,
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA
+    )
+
+    # Tiempo transcurrido dentro del video.
+    cv2.putText(
+        fotograma,
+        f"Tiempo: {tiempo:.1f} s",
+        (40, 105),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (220, 220, 220),
+        1,
+        cv2.LINE_AA
+    )
+
+    return fotograma
+
+
+# ============================================================
+# FUNCIÓN 4: CONVERSIÓN AUTOMÁTICA A H.264
+# ============================================================
+
+def convertir_video_h264(ruta_origen, ruta_destino):
+    """
+    Convierte el MP4 generado por OpenCV a H.264.
+
+    Utiliza FFmpeg instalado en Windows.
+
+    Primero genera un archivo de conversión y,
+    únicamente si el proceso termina correctamente,
+    reemplaza el archivo final.
+
+    Si falla, conserva el último video final válido.
+    """
+
+    ejecutable = shutil.which("ffmpeg")
+
+    if ejecutable is None:
+        raise RuntimeError(
+            "FFmpeg no está disponible en el PATH. "
+            "Verifica su instalación con ffmpeg -version."
+        )
+
+    ruta_conversion = ruta_destino.with_name(
+        ruta_destino.stem + "_conversion.mp4"
+    )
+
+    comando = [
+        ejecutable,
+        "-y",
+        "-i", str(ruta_origen),
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        "-an",
+        str(ruta_conversion)
+    ]
+
+    try:
+
+        resultado = subprocess.run(
+            comando,
+            check=True,
+            capture_output=True,
+            text=True
+        )
+
+        if (
+            not ruta_conversion.is_file()
+            or ruta_conversion.stat().st_size == 0
+        ):
+            raise RuntimeError(
+                "FFmpeg no generó un video válido."
+            )
+
+        # Reemplazar el video final solamente
+        # después de una conversión exitosa.
+        ruta_conversion.replace(ruta_destino)
+
+        return str(ruta_destino)
+
+    except subprocess.CalledProcessError as error:
+
+        detalle = error.stderr or str(error)
+
+        raise RuntimeError(
+            "Error durante la conversión H.264:\n"
+            + detalle[-1500:]
+        ) from error
+
+    finally:
+
+        # Limpiar el archivo de conversión si quedó
+        # algún archivo parcial.
+        ruta_conversion.unlink(missing_ok=True)
+
+
+# ============================================================
+# FUNCIÓN 5: PROCESAR VIDEO CON CNN
+# ============================================================
+
+def procesar_video():
+    """
+    Procesa el video completo mediante CNN.
+
+    Ejecuta la clasificación por lotes cada segundo,
+    mantiene los estados entre análisis y genera
+    un video final compatible con navegadores.
+
+    Retorna:
+        Diccionario con los resultados finales.
+    """
+
+    # --------------------------------------------------------
+    # VALIDACIONES INICIALES
+    # --------------------------------------------------------
+
+    if not RUTA_VIDEO.is_file():
+        raise FileNotFoundError(
+            f"No existe el video: {RUTA_VIDEO}"
+        )
+
+    if shutil.which("ffmpeg") is None:
+        raise RuntimeError(
+            "FFmpeg no está instalado o no está "
+            "disponible en el PATH."
+        )
+
+    modelo, checkpoint = cargar_modelo()
+
+    configuracion = cargar_puestos()
+
+    video = cv2.VideoCapture(str(RUTA_VIDEO))
+
+    if not video.isOpened():
+
+        video.release()
+
+        raise RuntimeError(
+            "No se pudo abrir el video."
+        )
+
+    escritor = None
+
+    estados = {}
+    pendientes = {}
+
+    fotogramas_procesados = 0
+    analisis_realizados = 0
+
+    inicio = time.perf_counter()
+
+    # --------------------------------------------------------
+    # PROCESAMIENTO DEL VIDEO
+    # --------------------------------------------------------
+
+    try:
+
+        fps = float(
+            video.get(cv2.CAP_PROP_FPS)
+        )
+
+        total = int(
+            video.get(cv2.CAP_PROP_FRAME_COUNT)
+        )
+
+        ancho = int(
+            video.get(cv2.CAP_PROP_FRAME_WIDTH)
+        )
+
+        alto = int(
+            video.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        )
+
+        if fps <= 0:
+            raise ValueError("FPS inválidos.")
+
+        if total <= 0:
+            raise ValueError(
+                "El video no contiene fotogramas."
+            )
+
+        resolucion = configuracion["ResolucionOriginal"]
+
+        if (ancho, alto) != (
+            resolucion["Ancho"],
+            resolucion["Alto"]
+        ):
+            raise ValueError(
+                "La resolución del video no coincide "
+                "con puestos_demo.json."
+            )
+
+        RUTA_RESULTADOS.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # El archivo temporal no debe conservar
+        # datos incompletos de una ejecución anterior.
+        RUTA_VIDEO_TEMPORAL.unlink(missing_ok=True)
+
+        codec = cv2.VideoWriter_fourcc(*"mp4v")
+
+        escritor = cv2.VideoWriter(
+            str(RUTA_VIDEO_TEMPORAL),
+            codec,
+            fps,
+            (ancho, alto)
+        )
+
+        if not escritor.isOpened():
+            raise RuntimeError(
+                "No se pudo crear el video temporal."
+            )
+
+        salto = max(
+            1,
+            round(fps * INTERVALO_SEGUNDOS)
+        )
+
+        print(
+            "\nSMARTPARKING AI - PROCESAMIENTO CNN"
+        )
+
+        print("-----------------------------------")
+        print(f"Modelo: época {checkpoint['epoca']}")
+        print(f"Puestos: {len(configuracion['Puestos'])}")
+        print(f"Fotogramas: {total}")
+        print(f"FPS: {fps:.2f}")
+
+        print(
+            f"Análisis cada: "
+            f"{INTERVALO_SEGUNDOS} segundo(s)"
+        )
+
+        print(
+            f"Estabilidad: "
+            f"{ESTABILIDAD_ANALISIS} análisis"
+        )
+
+        # ----------------------------------------------------
+        # RECORRER FOTOGRAMAS
+        # ----------------------------------------------------
+
+        for numero in range(total):
+
+            correcto, fotograma = video.read()
+
+            if not correcto:
+                raise RuntimeError(
+                    "No se pudo leer el fotograma "
+                    f"{numero}."
+                )
+
+            # Ejecutar CNN solamente en los
+            # fotogramas correspondientes.
+            if numero % salto == 0:
+
+                resultados = clasificar_puestos_lote(
+                    modelo,
+                    fotograma,
+                    configuracion["Puestos"]
+                )
+
+                actualizar_estabilidad(
+                    resultados,
+                    estados,
+                    pendientes
+                )
+
+                analisis_realizados += 1
+
+                libres, ocupados = contar_estados(
+                    estados
+                )
+
+                print(
+                    f"Fotograma {numero:04d} | "
+                    f"Tiempo {numero / fps:5.1f}s | "
+                    f"Libres: {libres} | "
+                    f"Ocupados: {ocupados}"
+                )
+
+            # Dibujar sobre el fotograma.
+            fotograma = dibujar_resultados(
+                fotograma,
+                configuracion,
+                estados,
+                numero / fps
+            )
+
+            # Guardar fotograma anotado.
+            escritor.write(fotograma)
+
+            fotogramas_procesados += 1
+
+    finally:
+
+        # Liberar recursos antes de usar FFmpeg.
+        video.release()
+
+        if escritor is not None:
+            escritor.release()
+
+    # --------------------------------------------------------
+    # CONVERTIR VIDEO A H.264
+    # --------------------------------------------------------
+
+    print("-----------------------------------")
+    print("Convirtiendo video a H.264...")
+
+    convertir_video_h264(
+        RUTA_VIDEO_TEMPORAL,
+        RUTA_SALIDA
+    )
+
+    # Eliminar el video temporal únicamente
+    # después de una conversión exitosa.
+    RUTA_VIDEO_TEMPORAL.unlink(
+        missing_ok=True
+    )
+
+    # --------------------------------------------------------
+    # RESUMEN FINAL
+    # --------------------------------------------------------
+
+    duracion = time.perf_counter() - inicio
+
+    libres, ocupados = contar_estados(estados)
+
+    resumen = {
+        "TotalPuestos": len(configuracion["Puestos"]),
+        "Libres": libres,
+        "Ocupados": ocupados,
+        "FotogramasProcesados": fotogramas_procesados,
+        "AnalisisRealizados": analisis_realizados,
+        "TiempoProcesamiento": round(duracion, 1),
+        "RutaVideo": str(RUTA_SALIDA),
+        "EpocaModelo": checkpoint["epoca"]
+    }
+
+    print("-----------------------------------")
+    print("Procesamiento finalizado correctamente.")
+
+    print(
+        f"Fotogramas procesados: "
+        f"{fotogramas_procesados}"
+    )
+
+    print(
+        f"Análisis CNN realizados: "
+        f"{analisis_realizados}"
+    )
+
+    print(
+        f"Libres: {libres} | "
+        f"Ocupados: {ocupados}"
+    )
+
+    print(
+        f"Tiempo total: {duracion:.1f} segundos"
+    )
+
+    print(f"Video generado: {RUTA_SALIDA}")
+
+    return resumen
+
+
+# ============================================================
+# EJECUCIÓN DESDE TERMINAL
+# ============================================================
+
+if __name__ == "__main__":
+    procesar_video()
