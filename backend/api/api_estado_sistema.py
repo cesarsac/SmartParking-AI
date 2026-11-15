@@ -20,6 +20,22 @@ from backend.api.api_gestion_camaras import (
     router as router_camaras
 )
 
+from backend.api.api_consultar_detecciones import (
+    router as router_detecciones
+)
+
+from backend.api.api_consultar_ejecuciones import (
+    router as router_ejecuciones
+)
+
+from backend.api.api_ocupacion_actual import (
+    router as router_ocupacion_actual
+)
+
+from backend.api.api_registrar_analisis_cnn import (
+    router as router_registrar_analisis_cnn
+)
+
 # Instancia principal de la API.
 api = FastAPI(
     title="SmartParking AI API",
@@ -33,7 +49,10 @@ api.include_router(router_consultar_puestos)
 api.include_router(router_gestion_puestos)
 api.include_router(router_parqueaderos)
 api.include_router(router_camaras)
-
+api.include_router(router_detecciones)
+api.include_router(router_ejecuciones)
+api.include_router(router_ocupacion_actual)
+api.include_router(router_registrar_analisis_cnn)
 
 # ============================================================
 # ENDPOINT: INFORMACIÓN GENERAL DEL SISTEMA

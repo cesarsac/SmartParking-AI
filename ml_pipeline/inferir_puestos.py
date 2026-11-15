@@ -340,11 +340,18 @@ def clasificar_puestos_lote(modelo, fotograma, puestos):
             else "OCUPADO"
         )
 
+        confianza = (
+            prob_libre
+            if estado == "LIBRE"
+            else prob_ocupado
+        )
+
         resultados.append({
             "Puesto": codigo,
             "Estado": estado,
             "ProbabilidadLibre": round(prob_libre, 4),
-            "ProbabilidadOcupado": round(prob_ocupado, 4)
+            "ProbabilidadOcupado": round(prob_ocupado, 4),
+            "Confianza": round(confianza, 4)
         })
 
     return resultados

@@ -1,5 +1,9 @@
 
 services:
+
+  # ==========================================================
+  # BASE DE DATOS SQL SERVER
+  # ==========================================================
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: smartparking-sqlserver
@@ -17,8 +21,66 @@ services:
       - sqlserver_data:/var/opt/mssql
 
     mem_limit: 3g
+    restart: unless-stopped
+
+  # ==========================================================
+  # BACKEND FASTAPI
+  # ==========================================================
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+
+    container_name: smartparking-backend
+
+    environment:
+      SQL_SERVER: sqlserver
+      SQL_PORT: "1433"
+      SQL_DATABASE: SmartParkingDB
+      SQL_USER: sa
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    depends_on:
+      - sqlserver
 
     restart: unless-stopped
 
+  # ==========================================================
+  # FRONTEND STREAMLIT + CNN
+  # ==========================================================
+  frontend:
+    build:
+      context: .
+      dockerfile: ml_pipeline/Dockerfile
+
+    container_name: smartparking-frontend
+
+    environment:
+      BACKEND_URL: http://backend:8000
+      SMARTPARKING_API_URL: http://backend:8000
+      PYTHONPATH: "/proyecto"
+      SQL_SERVER: sqlserver
+      SQL_PORT: "1433"
+      SQL_DATABASE: SmartParkingDB
+      SQL_USER: sa
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+
+    ports:
+      - "127.0.0.1:8501:8501"
+
+    volumes:
+      - ./datalake:/proyecto/datalake
+
+    depends_on:
+      - backend
+
+    restart: unless-stopped
+
+# ============================================================
+# VOLUMEN PERSISTENTE
+# ============================================================
 volumes:
   sqlserver_data:

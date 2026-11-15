@@ -6,12 +6,13 @@ Módulo: Procesamiento de video con CNN
 Responsabilidades:
 1. Cargar el modelo CNN entrenado.
 2. Leer el video y los puestos configurados.
-3. Clasificar los 20 puestos mediante inferencia por lotes.
+3. Clasificar los puestos mediante inferencia por lotes.
 4. Aplicar estabilidad temporal a los cambios de estado.
-5. Dibujar los resultados sobre cada fotograma.
-6. Convertir automáticamente el video a H.264 con FFmpeg.
-7. Devolver un resumen para la interfaz Streamlit.
-
+5. Identificar estados iniciales y cambios confirmados.
+6. Dibujar los resultados sobre cada fotograma.
+7. Convertir automáticamente el video a H.264 con FFmpeg.
+8. Registrar ejecuciones y cambios confirmados en SQL Server.
+9. Devolver un resumen para la interfaz Streamlit.
 No modifica el modelo entrenado ni las etiquetas.
 """
 
@@ -22,6 +23,12 @@ import time
 
 import cv2
 import numpy as np
+
+from ml_pipeline.cliente_api_analisis_cnn import (
+    iniciar_ejecucion,
+    finalizar_ejecucion,
+    registrar_detecciones,
+)
 
 from ml_pipeline.generar_dataset import cargar_puestos
 from ml_pipeline.inferir_puestos import (
@@ -57,8 +64,7 @@ RUTA_SALIDA = (
 # Frecuencia de ejecución de la CNN.
 INTERVALO_SEGUNDOS = 1
 
-# Cantidad de análisis consecutivos necesarios
-# para confirmar un cambio de estado.
+# Análisis consecutivos necesarios para confirmar cambios.
 ESTABILIDAD_ANALISIS = 2
 
 
@@ -72,10 +78,15 @@ def actualizar_estabilidad(resultados, estados, pendientes):
 
     El primer análisis inicializa cada puesto.
 
-    Los cambios posteriores se confirman únicamente
-    cuando aparecen en ESTABILIDAD_ANALISIS
-    análisis consecutivos.
+    Los cambios posteriores se confirman cuando aparecen
+    en ESTABILIDAD_ANALISIS análisis consecutivos.
+
+    Retorna:
+        Lista con los estados iniciales y los cambios
+        confirmados durante este análisis.
     """
+
+    cambios_confirmados = []
 
     for resultado in resultados:
 
@@ -92,9 +103,11 @@ def actualizar_estabilidad(resultados, estados, pendientes):
                 "Cantidad": 0
             }
 
+            cambios_confirmados.append(resultado)
+
             continue
 
-        # El estado detectado coincide con el confirmado.
+        # El estado coincide con el confirmado.
         if estados[codigo]["Estado"] == nuevo_estado:
 
             estados[codigo] = resultado
@@ -111,12 +124,11 @@ def actualizar_estabilidad(resultados, estados, pendientes):
 
         if pendiente["Estado"] == nuevo_estado:
             pendiente["Cantidad"] += 1
-
         else:
             pendiente["Estado"] = nuevo_estado
             pendiente["Cantidad"] = 1
 
-        # Confirmar el cambio si alcanza la estabilidad.
+        # Confirmar cambio cuando alcanza la estabilidad.
         if pendiente["Cantidad"] >= ESTABILIDAD_ANALISIS:
 
             estados[codigo] = resultado
@@ -125,6 +137,10 @@ def actualizar_estabilidad(resultados, estados, pendientes):
                 "Estado": None,
                 "Cantidad": 0
             }
+
+            cambios_confirmados.append(resultado)
+
+    return cambios_confirmados
 
 
 # ============================================================
@@ -161,13 +177,13 @@ def dibujar_resultados(
     tiempo
 ):
     """
-    Dibuja los polígonos de los puestos y sus estados.
+    Dibuja los polígonos y estados confirmados.
 
     Verde: LIBRE.
     Rojo: OCUPADO.
 
-    También muestra un resumen de ocupación
-    en la parte superior del video.
+    También muestra los indicadores de ocupación
+    y el tiempo del video.
     """
 
     for puesto in configuracion["Puestos"]:
@@ -191,7 +207,7 @@ def dibujar_resultados(
             else (0, 0, 255)
         )
 
-        # Dibujar el contorno del puesto.
+        # Dibujar contorno del puesto.
         cv2.polylines(
             fotograma,
             [puntos],
@@ -268,8 +284,8 @@ def convertir_video_h264(ruta_origen, ruta_destino):
     Utiliza FFmpeg instalado en Windows.
 
     Primero genera un archivo de conversión y,
-    únicamente si el proceso termina correctamente,
-    reemplaza el archivo final.
+    únicamente si termina correctamente,
+    reemplaza el video final.
 
     Si falla, conserva el último video final válido.
     """
@@ -301,7 +317,7 @@ def convertir_video_h264(ruta_origen, ruta_destino):
 
     try:
 
-        resultado = subprocess.run(
+        subprocess.run(
             comando,
             check=True,
             capture_output=True,
@@ -316,8 +332,8 @@ def convertir_video_h264(ruta_origen, ruta_destino):
                 "FFmpeg no generó un video válido."
             )
 
-        # Reemplazar el video final solamente
-        # después de una conversión exitosa.
+        # Reemplazar únicamente después de una
+        # conversión exitosa.
         ruta_conversion.replace(ruta_destino)
 
         return str(ruta_destino)
@@ -333,8 +349,7 @@ def convertir_video_h264(ruta_origen, ruta_destino):
 
     finally:
 
-        # Limpiar el archivo de conversión si quedó
-        # algún archivo parcial.
+        # Limpiar archivos parciales de conversión.
         ruta_conversion.unlink(missing_ok=True)
 
 
@@ -347,11 +362,11 @@ def procesar_video():
     Procesa el video completo mediante CNN.
 
     Ejecuta la clasificación por lotes cada segundo,
-    mantiene los estados entre análisis y genera
-    un video final compatible con navegadores.
+    mantiene los estados confirmados, identifica cambios
+    y genera un video compatible con navegadores.
 
     Retorna:
-        Diccionario con los resultados finales.
+        Diccionario con el resumen del procesamiento.
     """
 
     # --------------------------------------------------------
@@ -376,9 +391,7 @@ def procesar_video():
     video = cv2.VideoCapture(str(RUTA_VIDEO))
 
     if not video.isOpened():
-
         video.release()
-
         raise RuntimeError(
             "No se pudo abrir el video."
         )
@@ -391,223 +404,286 @@ def procesar_video():
     fotogramas_procesados = 0
     analisis_realizados = 0
 
+    # Indicadores de estados confirmados y persistencia SQL Server.
+    estados_iniciales = 0
+    cambios_detectados = 0
+    detecciones_guardadas = 0
+
     inicio = time.perf_counter()
 
-    # --------------------------------------------------------
-    # PROCESAMIENTO DEL VIDEO
-    # --------------------------------------------------------
+    try:
+        ejecucion_id = iniciar_ejecucion(RUTA_VIDEO.name)
+    except Exception:
+        video.release()
+        raise
+
+    print(f"Ejecución SQL creada: {ejecucion_id}")
 
     try:
+        # --------------------------------------------------------
+        # PROCESAMIENTO DEL VIDEO
+        # --------------------------------------------------------
 
-        fps = float(
-            video.get(cv2.CAP_PROP_FPS)
-        )
+        try:
 
-        total = int(
-            video.get(cv2.CAP_PROP_FRAME_COUNT)
-        )
-
-        ancho = int(
-            video.get(cv2.CAP_PROP_FRAME_WIDTH)
-        )
-
-        alto = int(
-            video.get(cv2.CAP_PROP_FRAME_HEIGHT)
-        )
-
-        if fps <= 0:
-            raise ValueError("FPS inválidos.")
-
-        if total <= 0:
-            raise ValueError(
-                "El video no contiene fotogramas."
+            fps = float(
+                video.get(cv2.CAP_PROP_FPS)
             )
 
-        resolucion = configuracion["ResolucionOriginal"]
-
-        if (ancho, alto) != (
-            resolucion["Ancho"],
-            resolucion["Alto"]
-        ):
-            raise ValueError(
-                "La resolución del video no coincide "
-                "con puestos_demo.json."
+            total = int(
+                video.get(cv2.CAP_PROP_FRAME_COUNT)
             )
 
-        RUTA_RESULTADOS.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        # El archivo temporal no debe conservar
-        # datos incompletos de una ejecución anterior.
-        RUTA_VIDEO_TEMPORAL.unlink(missing_ok=True)
-
-        codec = cv2.VideoWriter_fourcc(*"mp4v")
-
-        escritor = cv2.VideoWriter(
-            str(RUTA_VIDEO_TEMPORAL),
-            codec,
-            fps,
-            (ancho, alto)
-        )
-
-        if not escritor.isOpened():
-            raise RuntimeError(
-                "No se pudo crear el video temporal."
+            ancho = int(
+                video.get(cv2.CAP_PROP_FRAME_WIDTH)
             )
 
-        salto = max(
-            1,
-            round(fps * INTERVALO_SEGUNDOS)
-        )
+            alto = int(
+                video.get(cv2.CAP_PROP_FRAME_HEIGHT)
+            )
 
-        print(
-            "\nSMARTPARKING AI - PROCESAMIENTO CNN"
-        )
+            if fps <= 0:
+                raise ValueError("FPS inválidos.")
+
+            if total <= 0:
+                raise ValueError(
+                    "El video no contiene fotogramas."
+                )
+
+            resolucion = configuracion["ResolucionOriginal"]
+
+            if (ancho, alto) != (
+                resolucion["Ancho"],
+                resolucion["Alto"]
+            ):
+                raise ValueError(
+                    "La resolución del video no coincide "
+                    "con puestos_demo.json."
+                )
+
+            RUTA_RESULTADOS.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            # Eliminar el temporal de una ejecución anterior.
+            RUTA_VIDEO_TEMPORAL.unlink(missing_ok=True)
+
+            codec = cv2.VideoWriter_fourcc(*"mp4v")
+
+            escritor = cv2.VideoWriter(
+                str(RUTA_VIDEO_TEMPORAL),
+                codec,
+                fps,
+                (ancho, alto)
+            )
+
+            if not escritor.isOpened():
+                raise RuntimeError(
+                    "No se pudo crear el video temporal."
+                )
+
+            salto = max(
+                1,
+                round(fps * INTERVALO_SEGUNDOS)
+            )
+
+            print(
+                "\nSMARTPARKING AI - PROCESAMIENTO CNN"
+            )
+            print("-----------------------------------")
+            print(f"Modelo: época {checkpoint['epoca']}")
+            print(f"Puestos: {len(configuracion['Puestos'])}")
+            print(f"Fotogramas: {total}")
+            print(f"FPS: {fps:.2f}")
+            print(
+                f"Análisis cada: "
+                f"{INTERVALO_SEGUNDOS} segundo(s)"
+            )
+            print(
+                f"Estabilidad: "
+                f"{ESTABILIDAD_ANALISIS} análisis"
+            )
+
+            # ----------------------------------------------------
+            # RECORRER FOTOGRAMAS
+            # ----------------------------------------------------
+
+            for numero in range(total):
+
+                correcto, fotograma = video.read()
+
+                if not correcto:
+                    raise RuntimeError(
+                        "No se pudo leer el fotograma "
+                        f"{numero}."
+                    )
+
+                # Ejecutar CNN solamente en los
+                # fotogramas correspondientes.
+                if numero % salto == 0:
+
+                    resultados = clasificar_puestos_lote(
+                        modelo,
+                        fotograma,
+                        configuracion["Puestos"]
+                    )
+
+                    # Ahora devuelve los cambios confirmados.
+                    cambios = actualizar_estabilidad(
+                        resultados,
+                        estados,
+                        pendientes
+                    )
+
+                    analisis_realizados += 1
+
+                    libres, ocupados = contar_estados(
+                        estados
+                    )
+
+                    # Identificar estados iniciales y cambios.
+                    if analisis_realizados == 1:
+
+                        estados_iniciales += len(cambios)
+
+                        print(
+                            f"Estados iniciales: "
+                            f"{len(cambios)}"
+                        )
+
+                    else:
+
+                        cambios_detectados += len(cambios)
+
+                        for cambio in cambios:
+
+                            print(
+                                f"  CAMBIO CONFIRMADO | "
+                                f"Puesto: {cambio['Puesto']} | "
+                                f"Estado: {cambio['Estado']} | "
+                                f"Fotograma: {numero}"
+                            )
+
+                    print(
+                        f"Fotograma {numero:04d} | "
+                        f"Tiempo {numero / fps:5.1f}s | "
+                        f"Libres: {libres} | "
+                        f"Ocupados: {ocupados}"
+                    )
+
+                    # Registrar estados iniciales y únicamente cambios
+                    # confirmados. Cada llamada tiene transacción propia.
+                    if cambios:
+                        insertadas = registrar_detecciones(
+                            resultados=cambios,
+                            numero_fotograma=numero,
+                            ejecucion_id=ejecucion_id,
+                        )
+                        detecciones_guardadas += insertadas
+                        print(f"  Detecciones SQL insertadas: {insertadas}")
+
+                # Dibujar sobre el fotograma.
+                fotograma = dibujar_resultados(
+                    fotograma,
+                    configuracion,
+                    estados,
+                    numero / fps
+                )
+
+                # Guardar fotograma anotado.
+                escritor.write(fotograma)
+
+                fotogramas_procesados += 1
+
+        finally:
+
+            # Liberar recursos antes de utilizar FFmpeg.
+            video.release()
+
+            if escritor is not None:
+                escritor.release()
+
+        # --------------------------------------------------------
+        # CONVERTIR VIDEO A H.264
+        # --------------------------------------------------------
 
         print("-----------------------------------")
-        print(f"Modelo: época {checkpoint['epoca']}")
-        print(f"Puestos: {len(configuracion['Puestos'])}")
-        print(f"Fotogramas: {total}")
-        print(f"FPS: {fps:.2f}")
+        print("Convirtiendo video a H.264...")
 
-        print(
-            f"Análisis cada: "
-            f"{INTERVALO_SEGUNDOS} segundo(s)"
+        convertir_video_h264(
+            RUTA_VIDEO_TEMPORAL,
+            RUTA_SALIDA
         )
 
-        print(
-            f"Estabilidad: "
-            f"{ESTABILIDAD_ANALISIS} análisis"
+        # Eliminar temporal después de conversión exitosa.
+        RUTA_VIDEO_TEMPORAL.unlink(
+            missing_ok=True
         )
 
-        # ----------------------------------------------------
-        # RECORRER FOTOGRAMAS
-        # ----------------------------------------------------
+        # --------------------------------------------------------
+        # RESUMEN FINAL
+        # --------------------------------------------------------
 
-        for numero in range(total):
+        duracion = time.perf_counter() - inicio
 
-            correcto, fotograma = video.read()
+        libres, ocupados = contar_estados(estados)
 
-            if not correcto:
-                raise RuntimeError(
-                    "No se pudo leer el fotograma "
-                    f"{numero}."
-                )
+        resumen = {
+            "TotalPuestos": len(configuracion["Puestos"]),
+            "Libres": libres,
+            "Ocupados": ocupados,
+            "FotogramasProcesados": fotogramas_procesados,
+            "AnalisisRealizados": analisis_realizados,
+            "TiempoProcesamiento": round(duracion, 1),
+            "RutaVideo": str(RUTA_SALIDA),
+            "EpocaModelo": checkpoint["epoca"],
+            "EstadosIniciales": estados_iniciales,
+            "CambiosConfirmados": cambios_detectados,
+            "DeteccionesGuardadas": detecciones_guardadas,
+            "EjecucionID": ejecucion_id
+        }
 
-            # Ejecutar CNN solamente en los
-            # fotogramas correspondientes.
-            if numero % salto == 0:
+        print("-----------------------------------")
+        print("Procesamiento finalizado correctamente.")
+        print(
+            f"Fotogramas procesados: "
+            f"{fotogramas_procesados}"
+        )
+        print(
+            f"Análisis CNN realizados: "
+            f"{analisis_realizados}"
+        )
+        print(
+            f"Estados iniciales: "
+            f"{estados_iniciales}"
+        )
+        print(
+            f"Cambios confirmados: "
+            f"{cambios_detectados}"
+        )
+        print(
+            f"Libres: {libres} | "
+            f"Ocupados: {ocupados}"
+        )
+        print(
+            f"Tiempo total: {duracion:.1f} segundos"
+        )
+        print(f"Video generado: {RUTA_SALIDA}")
+        print(f"Ejecución SQL: {ejecucion_id}")
+        print(f"Detecciones guardadas: {detecciones_guardadas}")
 
-                resultados = clasificar_puestos_lote(
-                    modelo,
-                    fotograma,
-                    configuracion["Puestos"]
-                )
+        finalizar_ejecucion(ejecucion_id, estado="FINALIZADO")
+        return resumen
 
-                actualizar_estabilidad(
-                    resultados,
-                    estados,
-                    pendientes
-                )
-
-                analisis_realizados += 1
-
-                libres, ocupados = contar_estados(
-                    estados
-                )
-
-                print(
-                    f"Fotograma {numero:04d} | "
-                    f"Tiempo {numero / fps:5.1f}s | "
-                    f"Libres: {libres} | "
-                    f"Ocupados: {ocupados}"
-                )
-
-            # Dibujar sobre el fotograma.
-            fotograma = dibujar_resultados(
-                fotograma,
-                configuracion,
-                estados,
-                numero / fps
-            )
-
-            # Guardar fotograma anotado.
-            escritor.write(fotograma)
-
-            fotogramas_procesados += 1
-
-    finally:
-
-        # Liberar recursos antes de usar FFmpeg.
-        video.release()
-
-        if escritor is not None:
-            escritor.release()
-
-    # --------------------------------------------------------
-    # CONVERTIR VIDEO A H.264
-    # --------------------------------------------------------
-
-    print("-----------------------------------")
-    print("Convirtiendo video a H.264...")
-
-    convertir_video_h264(
-        RUTA_VIDEO_TEMPORAL,
-        RUTA_SALIDA
-    )
-
-    # Eliminar el video temporal únicamente
-    # después de una conversión exitosa.
-    RUTA_VIDEO_TEMPORAL.unlink(
-        missing_ok=True
-    )
-
-    # --------------------------------------------------------
-    # RESUMEN FINAL
-    # --------------------------------------------------------
-
-    duracion = time.perf_counter() - inicio
-
-    libres, ocupados = contar_estados(estados)
-
-    resumen = {
-        "TotalPuestos": len(configuracion["Puestos"]),
-        "Libres": libres,
-        "Ocupados": ocupados,
-        "FotogramasProcesados": fotogramas_procesados,
-        "AnalisisRealizados": analisis_realizados,
-        "TiempoProcesamiento": round(duracion, 1),
-        "RutaVideo": str(RUTA_SALIDA),
-        "EpocaModelo": checkpoint["epoca"]
-    }
-
-    print("-----------------------------------")
-    print("Procesamiento finalizado correctamente.")
-
-    print(
-        f"Fotogramas procesados: "
-        f"{fotogramas_procesados}"
-    )
-
-    print(
-        f"Análisis CNN realizados: "
-        f"{analisis_realizados}"
-    )
-
-    print(
-        f"Libres: {libres} | "
-        f"Ocupados: {ocupados}"
-    )
-
-    print(
-        f"Tiempo total: {duracion:.1f} segundos"
-    )
-
-    print(f"Video generado: {RUTA_SALIDA}")
-
-    return resumen
+    except Exception:
+        # La ejecución debe quedar marcada como fallida ante
+        # errores de inferencia, escritura, SQL o conversión.
+        try:
+            finalizar_ejecucion(ejecucion_id, estado="FALLIDO")
+        except Exception as error_cierre:
+            print(f"No se pudo marcar la ejecución como FALLIDO: {error_cierre}")
+        raise
 
 
 # ============================================================
