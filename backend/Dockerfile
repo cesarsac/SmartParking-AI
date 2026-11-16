@@ -68,18 +68,9 @@ RUN pip install --no-cache-dir \
 # ============================================================
 
 COPY backend /proyecto/backend
-
-
-# ============================================================
-# 6. ARQUITECTURA CNN
-# ============================================================
-
-# Copiar la definición de la red neuronal.
-# Los pesos .pt se montarán mediante Docker Compose.
-RUN mkdir -p /proyecto/ml_pipeline/modelos
-
-COPY ml_pipeline/modelos/cnn_puestos.py \
-    /proyecto/ml_pipeline/modelos/cnn_puestos.py
+# Copiar la arquitectura y los pesos de la CNN entrenada.
+COPY ml_pipeline/modelos/cnn_puestos.py /proyecto/ml_pipeline/modelos/cnn_puestos.py
+COPY ml_pipeline/modelos/cnn_puestos.pt /proyecto/ml_pipeline/modelos/cnn_puestos.pt
 
 
 # ============================================================
