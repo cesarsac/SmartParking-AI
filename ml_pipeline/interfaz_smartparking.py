@@ -12,6 +12,8 @@
 # 2. Análisis de video CNN.
 # 3. Ocupación actual.
 # 4. Historial de ejecuciones.
+# 5. Modelos de IA.
+# 6. Evaluación de modelos.
 # ============================================================
 
 import streamlit as st
@@ -57,6 +59,19 @@ paginas = {
             "interfaz_historial_ejecuciones.py",
             title="Historial de ejecuciones",
             icon="📊"
+        ),
+
+        st.Page(
+            "interfaz_modelos_ia.py",
+            title="Modelos de IA",
+            icon="🧠"
+        ),
+
+        # Evaluación comparativa mediante validación cruzada.
+        st.Page(
+            "interfaz_evaluacion_modelos.py",
+            title="Evaluación de modelos",
+            icon="📈"
         )
 
     ]

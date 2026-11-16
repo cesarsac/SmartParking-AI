@@ -17,6 +17,7 @@ No modifica el modelo entrenado ni las etiquetas.
 """
 
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import time
@@ -30,7 +31,10 @@ from ml_pipeline.cliente_api_analisis_cnn import (
     registrar_detecciones,
 )
 
-from ml_pipeline.generar_dataset import cargar_puestos
+from ml_pipeline.estabilizar_video import (
+    preparar_imagen, estimar_movimiento,
+    matriz_resolucion_original, estabilizar_fotograma,
+)
 from ml_pipeline.inferir_puestos import (
     cargar_modelo,
     clasificar_puestos_lote,
@@ -44,12 +48,19 @@ from ml_pipeline.inferir_puestos import (
 RAIZ = Path(__file__).resolve().parents[1]
 
 RUTA_VIDEO = (
-    RAIZ / "datalake" / "videos" / "demo.mp4"
+    RAIZ / "datalake" / "videos" / "demo1.mp4"
 )
 
 RUTA_RESULTADOS = (
     RAIZ / "datalake" / "resultados"
 )
+
+RUTA_PUESTOS = RUTA_RESULTADOS / "puestos_demo1.json"
+
+# Cambiar a False para comparar con el video sin estabilizar.
+ESTABILIZACION_ACTIVA = True
+# Reestimar la transformación aproximadamente cuatro veces por segundo.
+INTERVALO_ESTABILIZACION_SEGUNDOS = 0.25
 
 # Archivo intermedio generado por OpenCV.
 RUTA_VIDEO_TEMPORAL = (
@@ -66,6 +77,30 @@ INTERVALO_SEGUNDOS = 1
 
 # Análisis consecutivos necesarios para confirmar cambios.
 ESTABILIDAD_ANALISIS = 2
+
+
+# ============================================================
+# CARGAR POLÍGONOS DEL VIDEO SELECCIONADO
+# ============================================================
+
+def cargar_configuracion_video():
+    if not RUTA_PUESTOS.is_file():
+        raise FileNotFoundError(f"No existe la configuración: {RUTA_PUESTOS}")
+    with RUTA_PUESTOS.open("r", encoding="utf-8-sig") as archivo:
+        configuracion = json.load(archivo)
+    if configuracion.get("Video") != RUTA_VIDEO.name:
+        raise ValueError(
+            f"La configuración corresponde a {configuracion.get('Video')!r} "
+            f"y el video seleccionado es {RUTA_VIDEO.name!r}."
+        )
+    puestos = configuracion.get("Puestos", [])
+    if not puestos:
+        raise ValueError("No hay puestos configurados.")
+    for puesto in puestos:
+        puntos = np.asarray(puesto.get("Coordenadas", []), dtype=float)
+        if puntos.shape != (4, 2) or not np.isfinite(puntos).all():
+            raise ValueError(f"Coordenadas inválidas: {puesto.get('Codigo')}")
+    return configuracion
 
 
 # ============================================================
@@ -357,7 +392,7 @@ def convertir_video_h264(ruta_origen, ruta_destino):
 # FUNCIÓN 5: PROCESAR VIDEO CON CNN
 # ============================================================
 
-def procesar_video():
+def procesar_video(estabilizacion_activa: bool | None = None):
     """
     Procesa el video completo mediante CNN.
 
@@ -368,6 +403,11 @@ def procesar_video():
     Retorna:
         Diccionario con el resumen del procesamiento.
     """
+
+    if estabilizacion_activa is None:
+        estabilizacion_activa = ESTABILIZACION_ACTIVA
+    if not isinstance(estabilizacion_activa, bool):
+        raise TypeError("estabilizacion_activa debe ser True o False.")
 
     # --------------------------------------------------------
     # VALIDACIONES INICIALES
@@ -386,7 +426,7 @@ def procesar_video():
 
     modelo, checkpoint = cargar_modelo()
 
-    configuracion = cargar_puestos()
+    configuracion = cargar_configuracion_video()
 
     video = cv2.VideoCapture(str(RUTA_VIDEO))
 
@@ -397,6 +437,11 @@ def procesar_video():
         )
 
     escritor = None
+    referencia_gris = None
+    factor_referencia = None
+    ultima_matriz = None
+    estimaciones_validas = 0
+    estimaciones_fallidas = 0
 
     estados = {}
     pendientes = {}
@@ -483,6 +528,10 @@ def procesar_video():
                     "No se pudo crear el video temporal."
                 )
 
+            salto_estabilizacion = max(
+                1, round(fps * INTERVALO_ESTABILIZACION_SEGUNDOS)
+            )
+
             salto = max(
                 1,
                 round(fps * INTERVALO_SEGUNDOS)
@@ -496,6 +545,7 @@ def procesar_video():
             print(f"Puestos: {len(configuracion['Puestos'])}")
             print(f"Fotogramas: {total}")
             print(f"FPS: {fps:.2f}")
+            print(f"Estabilización: {'ACTIVADA' if estabilizacion_activa else 'DESACTIVADA'}")
             print(
                 f"Análisis cada: "
                 f"{INTERVALO_SEGUNDOS} segundo(s)"
@@ -518,6 +568,40 @@ def procesar_video():
                         "No se pudo leer el fotograma "
                         f"{numero}."
                     )
+
+                # Referencia fija: primer fotograma del video.
+                # La transformación se actualiza periódicamente y se
+                # reutiliza entre actualizaciones para evitar ejecutar
+                # ORB/RANSAC sobre cada fotograma 4K.
+                if estabilizacion_activa:
+                    if numero == 0:
+                        referencia_gris, factor_referencia = preparar_imagen(
+                            fotograma
+                        )
+                    elif numero % salto_estabilizacion == 0:
+                        gris_actual, factor_actual = preparar_imagen(fotograma)
+                        if abs(factor_actual - factor_referencia) > 1e-6:
+                            raise ValueError("Cambió la escala de análisis.")
+                        movimiento = estimar_movimiento(
+                            referencia_gris, gris_actual
+                        )
+                        if movimiento is not None:
+                            ultima_matriz = matriz_resolucion_original(
+                                movimiento["matriz"], factor_referencia
+                            )
+                            estimaciones_validas += 1
+                        else:
+                            estimaciones_fallidas += 1
+                            print(
+                                f"Aviso: no se estimó movimiento en "
+                                f"fotograma {numero}; se reutiliza "
+                                "la última transformación válida."
+                            )
+
+                    if ultima_matriz is not None:
+                        fotograma = estabilizar_fotograma(
+                            fotograma, ultima_matriz
+                        )
 
                 # Ejecutar CNN solamente en los
                 # fotogramas correspondientes.
@@ -641,7 +725,10 @@ def procesar_video():
             "EstadosIniciales": estados_iniciales,
             "CambiosConfirmados": cambios_detectados,
             "DeteccionesGuardadas": detecciones_guardadas,
-            "EjecucionID": ejecucion_id
+            "EjecucionID": ejecucion_id,
+            "EstabilizacionActiva": estabilizacion_activa,
+            "EstimacionesValidas": estimaciones_validas,
+            "EstimacionesFallidas": estimaciones_fallidas
         }
 
         print("-----------------------------------")
@@ -672,6 +759,9 @@ def procesar_video():
         print(f"Video generado: {RUTA_SALIDA}")
         print(f"Ejecución SQL: {ejecucion_id}")
         print(f"Detecciones guardadas: {detecciones_guardadas}")
+        if estabilizacion_activa:
+            print(f"Transformaciones válidas: {estimaciones_validas}")
+            print(f"Estimaciones fallidas: {estimaciones_fallidas}")
 
         finalizar_ejecucion(ejecucion_id, estado="FINALIZADO")
         return resumen

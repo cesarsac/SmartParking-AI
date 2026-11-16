@@ -24,6 +24,7 @@ backend/.venv/
 *.pt
 *.pth
 *.onnx
+*.pkl
 
 # Logs y archivos temporales
 *.log
@@ -35,3 +36,4 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+

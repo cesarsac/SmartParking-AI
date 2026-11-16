@@ -18,6 +18,7 @@ Controles:
 - Q o ESC: salir y guardar los puestos completados.
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -30,29 +31,66 @@ import cv2
 # ============================================================
 
 RUTA_PROYECTO = Path(__file__).resolve().parent.parent
+RUTA_VIDEOS = RUTA_PROYECTO / "datalake" / "videos"
+RUTA_RESULTADOS = RUTA_PROYECTO / "datalake" / "resultados"
 
-RUTA_IMAGEN = (
-    RUTA_PROYECTO
-    / "datalake"
-    / "fotogramas"
-    / "demo_frame_000000.jpg"
-)
-
-RUTA_CONFIGURACION = (
-    RUTA_PROYECTO
-    / "datalake"
-    / "resultados"
-    / "puestos_demo.json"
-)
-
-# Número máximo total, incluyendo los puestos existentes.
-MAX_PUESTOS = 20
+# Número máximo total de puestos por video.
+MAX_PUESTOS = 21
 
 # Tamaño máximo de la ventana de visualización.
 ANCHO_MAXIMO = 1280
 ALTO_MAXIMO = 800
 
 NOMBRE_VENTANA = "SmartParking AI - Configurar puestos"
+
+NOMBRE_VIDEO = None
+RUTA_VIDEO = None
+RUTA_CONFIGURACION = None
+
+
+def seleccionar_video():
+    """Selecciona un MP4 y determina su JSON independiente."""
+    global NOMBRE_VIDEO, RUTA_VIDEO, RUTA_CONFIGURACION
+
+    parser = argparse.ArgumentParser(
+        description="Configurar puestos de SmartParking AI"
+    )
+    parser.add_argument(
+        "--video",
+        default="demo.mp4",
+        help="Nombre del MP4 ubicado en datalake/videos"
+    )
+    argumentos = parser.parse_args()
+
+    NOMBRE_VIDEO = Path(argumentos.video).name
+    if NOMBRE_VIDEO != argumentos.video:
+        raise ValueError("Indica únicamente el nombre del archivo MP4.")
+    if Path(NOMBRE_VIDEO).suffix.lower() != ".mp4":
+        raise ValueError("El archivo seleccionado debe ser MP4.")
+
+    RUTA_VIDEO = RUTA_VIDEOS / NOMBRE_VIDEO
+    if not RUTA_VIDEO.is_file():
+        raise FileNotFoundError(f"No se encontró el video: {RUTA_VIDEO}")
+
+    RUTA_CONFIGURACION = (
+        RUTA_RESULTADOS / f"puestos_{Path(NOMBRE_VIDEO).stem}.json"
+    )
+    print(f"Video seleccionado: {NOMBRE_VIDEO}")
+    print(f"Configuración de puestos: {RUTA_CONFIGURACION}")
+
+
+def obtener_primer_fotograma():
+    """Obtiene el primer fotograma directamente, sin guardar un JPG."""
+    video = cv2.VideoCapture(str(RUTA_VIDEO))
+    try:
+        if not video.isOpened():
+            raise RuntimeError(f"No se pudo abrir el video: {RUTA_VIDEO}")
+        correcto, fotograma = video.read()
+        if not correcto or fotograma is None:
+            raise RuntimeError("No se pudo leer el primer fotograma.")
+        return fotograma
+    finally:
+        video.release()
 
 
 # ============================================================
@@ -85,7 +123,7 @@ def cargar_configuracion_previa():
     if (resolucion.get("Ancho") != imagen_original.shape[1]
             or resolucion.get("Alto") != imagen_original.shape[0]):
         raise RuntimeError("La resolución del JSON no coincide con el fotograma. No se modificó el archivo.")
-    if datos.get("Video") != "demo.mp4":
+    if datos.get("Video") != NOMBRE_VIDEO:
         raise RuntimeError("El JSON corresponde a otro video. No se modificó el archivo.")
 
     existentes = datos.get("Puestos")
@@ -301,7 +339,7 @@ def guardar_configuracion():
     )
 
     datos = {
-        "Video": "demo.mp4",
+        "Video": NOMBRE_VIDEO,
         "ResolucionOriginal": {
             "Ancho": imagen_original.shape[1],
             "Alto": imagen_original.shape[0]
@@ -329,7 +367,7 @@ def guardar_configuracion():
 def ejecutar_configurador():
     """
     Inicializa la imagen y permite configurar
-    hasta veinte puestos de parqueadero.
+    hasta veintiún puestos de parqueadero.
     """
 
     global imagen_original
@@ -337,17 +375,12 @@ def ejecutar_configurador():
     global factor_x
     global factor_y
 
-    if not RUTA_IMAGEN.is_file():
-        raise FileNotFoundError(
-            f"No se encontró la imagen: {RUTA_IMAGEN}"
-        )
+    # Limpiar estado por si el configurador se ejecuta más de una vez.
+    puntos_actuales.clear()
+    puestos_configurados.clear()
 
-    imagen_original = cv2.imread(str(RUTA_IMAGEN))
-
-    if imagen_original is None:
-        raise RuntimeError(
-            "OpenCV no pudo leer el fotograma."
-        )
+    seleccionar_video()
+    imagen_original = obtener_primer_fotograma()
 
     alto_original, ancho_original = imagen_original.shape[:2]
 
@@ -375,7 +408,7 @@ def ejecutar_configurador():
     print(f"Resolución visual: {ancho_visual}x{alto_visual}")
     cargar_configuracion_previa()
     if len(puestos_configurados) >= MAX_PUESTOS:
-        print("Ya están configurados los 20 puestos. No hay cambios que guardar.")
+        print("Ya están configurados los 21 puestos. No hay cambios que guardar.")
         return
     print("Selecciona 4 puntos alrededor de cada puesto NUEVO.")
 

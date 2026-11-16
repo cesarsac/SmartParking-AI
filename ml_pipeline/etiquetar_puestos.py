@@ -1,25 +1,21 @@
 
 """
 SMARTPARKING AI
-Módulo: Etiquetado manual de puestos
+Módulo: Etiquetado manual de puestos.
 
-Objetivo:
-Permitir que un usuario clasifique imágenes de puestos
-como LIBRE (0) u OCUPADO (1).
+Permite etiquetar imágenes de:
+- demo.mp4: dataset de entrenamiento.
+- demo1.mp4: dataset de evaluación independiente.
 
-Funcionalidades:
-- Visualización de imágenes.
-- Navegación entre muestras.
-- Guardado automático de etiquetas.
-- Recuperación del progreso.
-- Indicadores del dataset.
-
-Este módulo NO entrena ni ejecuta la CNN.
+No entrena ni ejecuta modelos.
 """
 
 import csv
+import os
+import tempfile
 from pathlib import Path
 from html import escape
+
 import streamlit as st
 
 
@@ -29,11 +25,14 @@ import streamlit as st
 
 RAIZ = Path(__file__).resolve().parent.parent
 
-RUTA_DATASET = RAIZ / "datalake" / "dataset"
-
-RUTA_IMAGENES = RUTA_DATASET / "imagenes"
-
-RUTA_CSV = RUTA_DATASET / "etiquetas.csv"
+DATASETS = {
+    "Entrenamiento — demo.mp4": (
+        RAIZ / "datalake" / "dataset"
+    ),
+    "Evaluación — demo1.mp4": (
+        RAIZ / "datalake" / "dataset_evaluacion_demo1"
+    ),
+}
 
 COLUMNAS = [
     "Archivo",
@@ -41,109 +40,107 @@ COLUMNAS = [
     "Momento",
     "Fotograma",
     "TiempoSegundos",
-    "Etiqueta"
+    "Etiqueta",
 ]
 
 
 # ============================================================
-# CONFIGURACIÓN DE LA INTERFAZ
+# FUNCIONES DEL DATASET
 # ============================================================
 
-st.set_page_config(
-    page_title="SmartParking AI - Etiquetado",
-    page_icon="🚗",
-    layout="wide"
-)
+def cargar_dataset(ruta_csv):
+    """Recupera las etiquetas guardadas del dataset elegido."""
 
+    if not ruta_csv.is_file():
+        raise FileNotFoundError(
+            f"No existe el archivo: {ruta_csv}"
+        )
 
-# ============================================================
-# FUNCIÓN 1: CARGAR DATASET
-# ============================================================
-
-def cargar_dataset():
-    """
-    Lee el CSV existente y recupera las etiquetas
-    guardadas en sesiones anteriores.
-    """
-
-    if not RUTA_CSV.is_file():
-        st.error("No existe el archivo etiquetas.csv.")
-        st.stop()
-
-    with open(
-        RUTA_CSV,
-        "r",
-        encoding="utf-8-sig",
-        newline=""
+    with ruta_csv.open(
+        "r", encoding="utf-8-sig", newline=""
     ) as archivo:
-
         lector = csv.DictReader(archivo)
+
+        if lector.fieldnames is None or any(
+            columna not in lector.fieldnames
+            for columna in COLUMNAS
+        ):
+            raise ValueError(
+                "El CSV no contiene las columnas esperadas."
+            )
+
         registros = list(lector)
+
+    if len({
+        registro["Archivo"] for registro in registros
+    }) != len(registros):
+        raise ValueError(
+            "Existen archivos duplicados en el CSV."
+        )
 
     return registros
 
 
+def guardar_dataset(registros, ruta_csv):
+    """Guarda las etiquetas mediante reemplazo atómico."""
+
+    temporal = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8-sig",
+            newline="",
+            dir=ruta_csv.parent,
+            prefix="etiquetas_",
+            suffix=".tmp",
+            delete=False,
+        ) as archivo:
+            temporal = Path(archivo.name)
+
+            escritor = csv.DictWriter(
+                archivo,
+                fieldnames=COLUMNAS,
+            )
+            escritor.writeheader()
+            escritor.writerows(registros)
+
+        os.replace(temporal, ruta_csv)
+
+    finally:
+        if temporal is not None:
+            temporal.unlink(missing_ok=True)
+
+
 # ============================================================
-# FUNCIÓN 2: GUARDAR ETIQUETAS
-# ============================================================
-
-def guardar_dataset(registros):
-    """
-    Guarda todas las etiquetas en el archivo CSV.
-
-    Utiliza un archivo temporal para evitar dejar
-    un CSV incompleto si falla la escritura.
-    """
-
-    temporal = RUTA_CSV.with_suffix(".tmp")
-
-    with open(
-        temporal,
-        "w",
-        encoding="utf-8-sig",
-        newline=""
-    ) as archivo:
-
-        escritor = csv.DictWriter(
-            archivo,
-            fieldnames=COLUMNAS
-        )
-
-        escritor.writeheader()
-        escritor.writerows(registros)
-
-    temporal.replace(RUTA_CSV)
-
-
-# ============================================================
-# FUNCIÓN 3: ACTUALIZAR ETIQUETA
+# FUNCIONES DE ETIQUETADO Y NAVEGACIÓN
 # ============================================================
 
 def asignar_etiqueta(valor):
-    """
-    Asigna la etiqueta a la imagen actual,
-    guarda el CSV y avanza a la siguiente imagen.
-    """
+    """Guarda una etiqueta y avanza a la siguiente imagen."""
 
     indice = st.session_state.indice_actual
+    registros = st.session_state.registros
 
-    st.session_state.registros[indice]["Etiqueta"] = str(valor)
+    etiqueta_anterior = registros[indice]["Etiqueta"]
 
-    guardar_dataset(st.session_state.registros)
+    registros[indice]["Etiqueta"] = str(valor)
 
-    if indice < len(st.session_state.registros) - 1:
+    try:
+        guardar_dataset(
+            registros,
+            st.session_state.ruta_csv_activa,
+        )
+    except Exception:
+        registros[indice]["Etiqueta"] = etiqueta_anterior
+        raise
+
+    if indice < len(registros) - 1:
         st.session_state.indice_actual += 1
 
 
-# ============================================================
-# FUNCIÓN 4: NAVEGAR ENTRE IMÁGENES
-# ============================================================
-
 def cambiar_imagen(desplazamiento):
-    """
-    Permite avanzar o retroceder entre imágenes
-    sin modificar sus etiquetas.
-    """
+    """Navega sin modificar las etiquetas."""
 
     nuevo_indice = (
         st.session_state.indice_actual + desplazamiento
@@ -153,20 +150,49 @@ def cambiar_imagen(desplazamiento):
         0,
         min(
             nuevo_indice,
-            len(st.session_state.registros) - 1
-        )
+            len(st.session_state.registros) - 1,
+        ),
     )
 
 
 # ============================================================
-# INICIALIZACIÓN DE LA SESIÓN
+# SELECCIÓN DEL DATASET
 # ============================================================
 
-if "registros" not in st.session_state:
-    st.session_state.registros = cargar_dataset()
+st.title("🚗 SmartParking AI")
+st.subheader("Etiquetado manual de puestos")
 
-if "indice_actual" not in st.session_state:
+seleccion = st.selectbox(
+    "Seleccionar conjunto de imágenes",
+    options=list(DATASETS),
+    index=0,
+    key="selector_dataset_etiquetado",
+)
+
+ruta_dataset = DATASETS[seleccion]
+ruta_csv = ruta_dataset / "etiquetas.csv"
+ruta_imagenes = ruta_dataset / "imagenes"
+
+# Identificar el dataset seleccionado y recargar sus datos
+# cuando el usuario cambia entre entrenamiento y evaluación.
+
+identificador = str(ruta_csv.resolve())
+
+if (
+    st.session_state.get("dataset_activo") != identificador
+    or "registros" not in st.session_state
+):
+    try:
+        registros_cargados = cargar_dataset(ruta_csv)
+    except (OSError, ValueError) as error:
+        st.error(f"No se pudo cargar el dataset: {error}")
+        st.stop()
+
+    st.session_state.registros = registros_cargados
     st.session_state.indice_actual = 0
+    st.session_state.dataset_activo = identificador
+
+st.session_state.ruta_csv_activa = ruta_csv
 
 registros = st.session_state.registros
 
@@ -174,31 +200,36 @@ if not registros:
     st.warning("El dataset no contiene imágenes.")
     st.stop()
 
+if seleccion.startswith("Evaluación"):
+    st.info(
+        "Dataset independiente de evaluación. "
+        "Estas etiquetas no se utilizarán para entrenar "
+        "la CNN existente."
+    )
+else:
+    st.caption(
+        "Dataset utilizado para entrenamiento "
+        "y validación cruzada."
+    )
+
 
 # ============================================================
-# CABECERA E INDICADORES
+# INDICADORES
 # ============================================================
-
-st.title("🚗 SmartParking AI")
-st.subheader("Etiquetado manual de puestos")
-
-st.caption(
-    "Clasifica las imágenes para preparar el "
-    "entrenamiento de la red neuronal CNN."
-)
 
 total = len(registros)
 
 ocupados = sum(
-    r["Etiqueta"] == "1" for r in registros
+    registro["Etiqueta"] == "1"
+    for registro in registros
 )
 
 libres = sum(
-    r["Etiqueta"] == "0" for r in registros
+    registro["Etiqueta"] == "0"
+    for registro in registros
 )
 
 etiquetados = ocupados + libres
-
 pendientes = total - etiquetados
 
 col1, col2, col3, col4 = st.columns(4)
@@ -219,18 +250,15 @@ st.divider()
 
 
 # ============================================================
-# VISUALIZACIÓN DE LA IMAGEN ACTUAL
+# VISUALIZACIÓN DE LA IMAGEN
 # ============================================================
 
 indice = st.session_state.indice_actual
-
 registro = registros[indice]
 
-ruta_imagen = RUTA_IMAGENES / registro["Archivo"]
+ruta_imagen = ruta_imagenes / registro["Archivo"]
 
-st.markdown(
-    f"### Imagen {indice + 1} de {total}"
-)
+st.markdown(f"### Imagen {indice + 1} de {total}")
 
 st.write(
     f"**Puesto:** {registro['Puesto']} | "
@@ -244,11 +272,9 @@ if not ruta_imagen.is_file():
     )
     st.stop()
 
-# La imagen se amplía visualmente sin alterar
-# el archivo original ni sus píxeles.
 st.image(
     str(ruta_imagen),
-    width=420
+    width=420,
 )
 
 
@@ -279,7 +305,7 @@ with col_libre:
         "🟢 LIBRE (0)",
         use_container_width=True,
         on_click=asignar_etiqueta,
-        args=(0,)
+        args=(0,),
     )
 
 with col_ocupado:
@@ -287,7 +313,7 @@ with col_ocupado:
         "🔴 OCUPADO (1)",
         use_container_width=True,
         on_click=asignar_etiqueta,
-        args=(1,)
+        args=(1,),
     )
 
 
@@ -305,7 +331,7 @@ with anterior:
         use_container_width=True,
         disabled=(indice == 0),
         on_click=cambiar_imagen,
-        args=(-1,)
+        args=(-1,),
     )
 
 with siguiente:
@@ -314,9 +340,8 @@ with siguiente:
         use_container_width=True,
         disabled=(indice == total - 1),
         on_click=cambiar_imagen,
-        args=(1,)
+        args=(1,),
     )
-
 
 
 # ============================================================
@@ -325,32 +350,18 @@ with siguiente:
 
 with st.expander("Ver información del dataset"):
 
-    # Construimos una tabla HTML sin utilizar Pandas.
-    # Escapamos los valores para mostrarlos como texto seguro.
-
-    columnas = [
-        "Archivo",
-        "Puesto",
-        "Momento",
-        "Fotograma",
-        "TiempoSegundos",
-        "Etiqueta"
-    ]
-
     encabezados = "".join(
         f"<th>{escape(columna)}</th>"
-        for columna in columnas
+        for columna in COLUMNAS
     )
 
     filas = ""
 
-    for registro in registros:
-
+    for fila in registros:
         celdas = "".join(
-            f"<td>{escape(str(registro.get(columna, '')))}</td>"
-            for columna in columnas
+            f"<td>{escape(str(fila.get(columna, '')))}</td>"
+            for columna in COLUMNAS
         )
-
         filas += f"<tr>{celdas}</tr>"
 
     tabla_html = f"""
@@ -372,11 +383,11 @@ with st.expander("Ver información del dataset"):
 
     st.markdown(
         tabla_html,
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
 
 
 st.caption(
-    "Las etiquetas se guardan automáticamente "
-    "en datalake/dataset/etiquetas.csv"
+    f"Las etiquetas se guardan automáticamente en: "
+    f"{ruta_csv.relative_to(RAIZ)}"
 )
