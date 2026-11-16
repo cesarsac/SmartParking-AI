@@ -96,7 +96,16 @@ def cargar_configuracion_video():
     puestos = configuracion.get("Puestos", [])
     if not puestos:
         raise ValueError("No hay puestos configurados.")
+
+    codigos_registrados = set()
     for puesto in puestos:
+        codigo = puesto.get("Codigo")
+        if not isinstance(codigo, str) or not codigo.strip():
+            raise ValueError("Código de puesto vacío o inválido.")
+        if codigo in codigos_registrados:
+            raise ValueError(f"Código de puesto duplicado: {codigo}")
+        codigos_registrados.add(codigo)
+
         puntos = np.asarray(puesto.get("Coordenadas", []), dtype=float)
         if puntos.shape != (4, 2) or not np.isfinite(puntos).all():
             raise ValueError(f"Coordenadas inválidas: {puesto.get('Codigo')}")
