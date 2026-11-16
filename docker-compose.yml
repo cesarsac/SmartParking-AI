@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
 
   # ==========================================================
-  # BACKEND FASTAPI
+  # BACKEND FASTAPI + CNN
   # ==========================================================
   backend:
     build:
@@ -39,9 +39,20 @@ services:
       SQL_DATABASE: SmartParkingDB
       SQL_USER: sa
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+      PYTHONPATH: "/proyecto"
 
     ports:
       - "127.0.0.1:8000:8000"
+
+    volumes:
+      # Modelo CNN entrenado, disponible en solo lectura.
+      # Permite ejecutar POST /predict desde FastAPI.
+      - type: bind
+        source: ./ml_pipeline/modelos/cnn_puestos.pt
+        target: /proyecto/ml_pipeline/modelos/cnn_puestos.pt
+        read_only: true
+        bind:
+          create_host_path: false
 
     depends_on:
       - sqlserver
@@ -78,6 +89,7 @@ services:
       - backend
 
     restart: unless-stopped
+
 
 # ============================================================
 # VOLUMEN PERSISTENTE
