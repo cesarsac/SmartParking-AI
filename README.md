@@ -90,6 +90,9 @@ SmartParking-AI/
 │       ├── cnn_puestos.py
 │       └── cnn_puestos.pt
 ├── datalake/
+├── tests/
+│   └── test_procesar_video_cnn.py
+├── docs/
 ├── docker-compose.yml
 └── README.md
 ```
@@ -178,7 +181,7 @@ Para una instalación nueva, ejecutar los scripts aplicables en orden desde una 
 
 La CNN recibe recortes RGB de **96 × 96 píxeles** de un puesto y devuelve una clasificación binaria: `LIBRE` u `OCUPADO`.
 
-La arquitectura definida en `ml_pipeline/modelos/cnn_puestos.py` utiliza cuatro bloques convolucionales, normalización por lotes, activaciones ReLU, operaciones de pooling y una capa lineal final de dos salidas. El archivo `ml_pipeline/modelos/cnn_puestos.pt` contiene los pesos entrenados.
+La arquitectura definida en `ml_pipeline/modelos/cnn_puestos.py` tiene **164.226 parámetros entrenables** y utiliza cuatro bloques convolucionales, normalización por lotes, activaciones ReLU, operaciones de pooling y una capa lineal final de dos salidas. El archivo `ml_pipeline/modelos/cnn_puestos.pt` contiene los pesos entrenados.
 
 ### Flujo de trabajo
 
@@ -193,13 +196,44 @@ La evaluación con un video independiente se mantiene separada del conjunto util
 
 ## Evaluación y resultados de referencia
 
-En las pruebas realizadas durante el desarrollo:
+Se realizaron evaluaciones con datos etiquetados del video de desarrollo `demo.mp4` y una prueba adicional con el video independiente `demo1.mp4`, sin reentrenar la CNN con este último.
 
-- **Validación cruzada agrupada por puesto, cinco particiones:** accuracy promedio de CNN de **98,00 %** sobre el conjunto etiquetado de `demo.mp4`.
-- **Video independiente `demo1.mp4`:** se evaluaron **105 imágenes etiquetadas** mediante el endpoint de inferencia; **105 predicciones correctas** en esa prueba.
-- Matriz de confusión del video independiente, con clases `[LIBRE, OCUPADO]`: `[[49, 0], [0, 56]]`.
+### Validación cruzada agrupada por puesto
 
-Estas cifras describen únicamente los conjuntos y condiciones de prueba mencionados. No sustituyen una evaluación en otros parqueaderos, cámaras y condiciones ambientales.
+Se emplearon cinco particiones (*GroupKFold*) agrupadas por identificador de puesto para comparar la CNN con una regresión logística.
+
+| Métrica (promedio) | CNN | Regresión logística |
+|---|---:|---:|
+| Exactitud (*accuracy*) | 98,00 % | 73,95 % |
+| Precisión (*precision*) | 100,00 % | 77,78 % |
+| Sensibilidad (*recall*) | 97,33 % | 55,33 % |
+| F1-score | 98,57 % | 63,16 % |
+
+Matrices de confusión agregadas, con clases `[LIBRE, OCUPADO]`:
+
+- **CNN:** `[[46, 0], [2, 51]]`.
+- **Regresión logística:** `[[41, 5], [21, 32]]`.
+
+### Evaluación con video independiente
+
+Se generaron y etiquetaron **105 recortes de 21 puestos** en cinco momentos de `demo1.mp4`. La CNN acertó las **105 clasificaciones** en este conjunto, sin reentrenamiento.
+
+| Indicador | Resultado |
+|---|---:|
+| Imágenes evaluadas | 105 |
+| Predicciones correctas | 105 |
+| Exactitud (*accuracy*) | 100,00 % |
+| Precisión (*precision*) | 100,00 % |
+| Sensibilidad (*recall*) | 100,00 % |
+| F1-score | 100,00 % |
+
+Matriz de confusión, clases `[LIBRE, OCUPADO]`: `[[49, 0], [0, 56]]`.
+
+**Alcance de los resultados:** las imágenes proceden de videos de cámara fija y de un entorno de prueba limitado. Las observaciones de un mismo puesto pueden estar correlacionadas; por tanto, el 100 % observado no garantiza el mismo desempeño en otras cámaras, parqueaderos, condiciones de iluminación o climas.
+
+### Procesamiento funcional del video
+
+En una ejecución de referencia de `demo1.mp4` se procesaron **373 fotogramas**, se realizaron **16 rondas de análisis CNN** y se identificó **un cambio de estado confirmado**. El resultado final registrado fue de **10 puestos libres y 11 ocupados**. Estas cifras corresponden a esa ejecución de prueba, no a un rendimiento universal del sistema.
 
 ## API REST
 
@@ -242,6 +276,38 @@ La interfaz principal está definida en `ml_pipeline/interfaz_smartparking.py` e
 - Los puertos del ejemplo están vinculados a `127.0.0.1`, por lo que el acceso documentado es local.
 - El endpoint de predicción clasifica imágenes; no realiza entrenamiento ni registra por sí mismo una detección en SQL Server.
 
+## Pruebas automatizadas
+
+El módulo de procesamiento de video CNN cuenta con **20 pruebas automatizadas**, ejecutadas satisfactoriamente con `pytest`. Las pruebas verifican validaciones de configuración y geometría, tratamiento de videos ausentes, reglas de estabilidad de estados, conteos y escenarios de conversión de video.
+
+Desde la raíz del proyecto, con el entorno Python de desarrollo activo y las dependencias de prueba instaladas:
+
+```powershell
+python -m pytest -v
+```
+
+**Resultado de referencia:** `20 passed`. Estas pruebas cubren el módulo `tests/test_procesar_video_cnn.py`; no constituyen una cobertura integral de todos los endpoints, contenedores o componentes de la aplicación.
+
+## Documentación académica
+
+El proyecto cuenta con materiales de apoyo preparados para la entrega académica:
+
+- Informe integral académico y técnico.
+- Artículo científico con metodología, resultados y referencias bibliográficas.
+- Presentación para una sustentación de 30 minutos.
+- Guion de exposición y preguntas técnicas de preparación.
+
+**Nota:** estos documentos no se enlazan a rutas del repositorio porque su publicación dentro de GitHub debe confirmarse primero. La carpeta `docs/` puede utilizarse para alojar las versiones finales autorizadas.
+
+## Autor y contexto académico
+
+**Autor:** Cesar Augusto Suarez Algarin  
+**Programa:** Diplomado de Análisis de Datos y Machine Learning en Python  
+**Facultad:** Facultad de Ciencias Exactas y Naturales  
+**Institución:** Universidad de Antioquia
+
+Proyecto desarrollado con fines académicos y de demostración.
+
 ## Estado del proyecto
 
-Prototipo académico funcional con componentes de inferencia CNN, API REST, interfaz web y persistencia en SQL Server. Para un despliegue de producción se requieren pruebas adicionales de seguridad, rendimiento, recuperación y generalización del modelo.
+Prototipo académico funcional con componentes de inferencia CNN, API REST, interfaz web y persistencia en SQL Server. Se completaron las evaluaciones descritas y las 20 pruebas automatizadas del módulo de procesamiento de video. Para un despliegue de producción se requieren pruebas adicionales de seguridad, rendimiento, recuperación y generalización del modelo.
