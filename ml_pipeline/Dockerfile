@@ -20,8 +20,9 @@ RUN pip install --no-cache-dir \
     torch torchvision \
     --index-url https://download.pytorch.org/whl/cpu
 
-# Dependencias del frontend y procesamiento.
-RUN pip install --no-cache-dir \
+# Dependencias del frontend, procesamiento y evaluación de modelos.
+# Se amplía el tiempo de espera por posibles descargas lentas.
+RUN pip install --no-cache-dir --timeout 300 --retries 10 \
     streamlit \
     opencv-python-headless \
     numpy \
@@ -31,7 +32,8 @@ RUN pip install --no-cache-dir \
     shapely \
     matplotlib \
     plotly \
-    python-dotenv
+    python-dotenv \
+    scikit-learn
 
 # Copiar código del proyecto.
 COPY ml_pipeline /proyecto/ml_pipeline
